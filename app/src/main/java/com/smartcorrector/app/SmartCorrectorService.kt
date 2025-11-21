@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -27,6 +28,9 @@ class SmartCorrectorService : AccessibilityService() {
 
     private var lastPeriodDetected = false
     private var currentFocusedNode: AccessibilityNodeInfo? = null
+    private var lastAnalyzedSentence: String? = null
+    private var lastAnalysisTime = 0L
+    private val analysisCooldownMs = 1500L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -123,6 +127,7 @@ class SmartCorrectorService : AccessibilityService() {
                     textBuffer.reset()
                     currentFocusedNode = event.source
                     lastPeriodDetected = false
+                    lastAnalyzedSentence = null
 
                     // Try to monitor this field periodically for text changes
                     startMonitoringField(event.source, event.packageName?.toString())
@@ -174,11 +179,15 @@ class SmartCorrectorService : AccessibilityService() {
 
             if (shouldAnalyze) {
                 val textToAnalyze = textBuffer.getBufferForAnalysis()
-                Log.d(TAG, "Analyzing text: '$textToAnalyze'")
+                if (shouldAnalyzeSentence(textToAnalyze)) {
+                    Log.d(TAG, "Analyzing text: '$textToAnalyze'")
 
-                // Perform correction asynchronously
-                serviceScope.launch {
-                    correctionEngine.analyzeAndCorrect(source, textToAnalyze)
+                    // Perform correction asynchronously
+                    serviceScope.launch {
+                        correctionEngine.analyzeAndCorrect(source, textToAnalyze)
+                    }
+                } else {
+                    Log.d(TAG, "Skipping duplicate analysis for '$textToAnalyze'")
                 }
             }
         }
@@ -240,6 +249,7 @@ class SmartCorrectorService : AccessibilityService() {
                     val currentText = node.text?.toString() ?: ""
 
                     if (currentText != lastText) {
+                        Log.d(TAG, "Polling detected change. lastLen=${lastText.length}, newLen=${currentText.length}")
                         // Calculate what was added/removed
                         if (currentText.length > lastText.length) {
                             val spaceTyped = currentText.endsWith(" ")
@@ -253,10 +263,14 @@ class SmartCorrectorService : AccessibilityService() {
                                 Log.d(TAG, "Sentence boundary detected via polling for package $packageName")
                                 // Find the last complete sentence
                                 val textToAnalyze = findLastSentence(currentText)
-                                if (textToAnalyze.isNotBlank()) {
+                                if (textToAnalyze.isNotBlank() && shouldAnalyzeSentence(textToAnalyze)) {
                                     Log.d(TAG, "Analyzing sentence via polling: '$textToAnalyze'")
                                     correctionEngine.analyzeAndCorrect(node, textToAnalyze)
+                                } else if (textToAnalyze.isNotBlank()) {
+                                    Log.d(TAG, "Skipping duplicate analysis for '$textToAnalyze'")
                                 }
+                            } else {
+                                Log.d(TAG, "Polling change ignored. spaceTyped=$spaceTyped newlineTyped=$newlineTyped lastChar=$lastNonSpaceChar")
                             }
                         } else if (currentText.length < lastText.length) {
                             Log.d(TAG, "Text deleted (polling)")
@@ -291,5 +305,16 @@ class SmartCorrectorService : AccessibilityService() {
         serviceScope.cancel()
         stopForeground(true)
         Log.d(TAG, "Service destroyed")
+    }
+
+    private fun shouldAnalyzeSentence(text: String): Boolean {
+        if (text.isBlank()) return false
+        val now = android.os.SystemClock.uptimeMillis()
+        if (lastAnalyzedSentence == text && (now - lastAnalysisTime) < analysisCooldownMs) {
+            return false
+        }
+        lastAnalyzedSentence = text
+        lastAnalysisTime = now
+        return true
     }
 }

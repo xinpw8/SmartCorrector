@@ -23,8 +23,8 @@ class LLMClient(private val preferences: AppPreferences) {
     private val geminiSafetyOverrides = listOf(
         GeminiSafetySetting("HARM_CATEGORY_HATE_SPEECH", "BLOCK_NONE"),
         GeminiSafetySetting("HARM_CATEGORY_HARASSMENT", "BLOCK_NONE"),
-        GeminiSafetySetting("HARM_CATEGORY_SEXUAL", "BLOCK_NONE"),
-        GeminiSafetySetting("HARM_CATEGORY_DANGEROUS", "BLOCK_NONE")
+        GeminiSafetySetting("HARM_CATEGORY_SEXUALLY_EXPLICIT", "BLOCK_NONE"),
+        GeminiSafetySetting("HARM_CATEGORY_DANGEROUS_CONTENT", "BLOCK_NONE")
     )
 
     /**

@@ -1,7 +1,11 @@
 package com.smartcorrector.app
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ClipData
+import android.content.ClipDescription
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +44,8 @@ class CorrectionEngine(
                 } else {
                     Log.d(TAG, "No correction needed for: '$textToAnalyze'")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                Log.d(TAG, "Correction job cancelled")
             } catch (e: Exception) {
                 Log.e(TAG, "Error during correction", e)
             }
@@ -56,11 +62,12 @@ class CorrectionEngine(
         correctedText: String
     ) {
         try {
-            if (!node.refresh()) {
+            val workingNode = node.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: node
+            if (!workingNode.refresh()) {
                 Log.w(TAG, "Node refresh failed before correction; using cached text")
             }
             // Get current text from the field
-            val currentText = node.text?.toString() ?: ""
+            val currentText = workingNode.text?.toString() ?: ""
 
             // Find the position of the text to replace
             val lastOccurrenceIndex = currentText.lastIndexOf(originalText)
@@ -90,7 +97,7 @@ class CorrectionEngine(
             val selectionEnd = lastOccurrenceIndex + originalText.length
 
             val applied = applyTextReplacement(
-                node = node,
+                node = workingNode,
                 newText = newText,
                 selectionStart = selectionStart,
                 selectionEnd = selectionEnd,
@@ -101,7 +108,7 @@ class CorrectionEngine(
 
                 // Move cursor to end of corrected text
                 val newCursorPosition = lastOccurrenceIndex + correctedText.length
-                setCursorPosition(node, newCursorPosition)
+                setCursorPosition(workingNode, newCursorPosition)
             } else {
                 Log.w(TAG, "Failed to apply correction after all fallbacks")
             }
@@ -198,26 +205,19 @@ class CorrectionEngine(
                 as android.content.ClipboardManager
 
             val previousClip = clipboardManager.primaryClip
-            val clip = android.content.ClipData.newPlainText("correction", replacementText)
+            val clip = createClipboardClip(replacementText)
             clipboardManager.setPrimaryClip(clip)
 
-            if (!node.isFocused) {
-                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            }
-            val selectionArgs = Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, selectionStart)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selectionEnd)
-            }
+        if (!node.isFocused) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
 
-            val selectionMade = node.performAction(
-                AccessibilityNodeInfo.ACTION_SET_SELECTION,
-                selectionArgs
-            )
+        val selectionMade = setSelection(node, selectionStart, selectionEnd)
 
-            if (!selectionMade) {
-                Log.w(TAG, "Failed to select target span ($selectionStart-$selectionEnd) for clipboard replacement")
-                if (previousClip != null) clipboardManager.setPrimaryClip(previousClip)
-                return false
+        if (!selectionMade) {
+            Log.w(TAG, "Failed to select target span ($selectionStart-$selectionEnd) for clipboard replacement")
+            if (previousClip != null) clipboardManager.setPrimaryClip(previousClip)
+            return false
             }
 
             val pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -251,21 +251,15 @@ class CorrectionEngine(
                 as android.content.ClipboardManager
 
             val previousClip = clipboardManager.primaryClip
-            val clip = android.content.ClipData.newPlainText("correction", newText)
+            val clip = createClipboardClip(newText)
             clipboardManager.setPrimaryClip(clip)
 
             if (!node.isFocused) {
                 node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             }
+
             val currentLength = node.text?.length ?: 0
-            val selectionArgs = Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, currentLength)
-            }
-            val selectionMade = node.performAction(
-                AccessibilityNodeInfo.ACTION_SET_SELECTION,
-                selectionArgs
-            )
+            val selectionMade = selectEntireField(node, currentLength)
 
             if (!selectionMade) {
                 Log.w(TAG, "Failed to select entire field for clipboard replacement; aborting paste to avoid duplicates")
@@ -298,5 +292,84 @@ class CorrectionEngine(
             Log.e(TAG, "Error in clipboard replace-all", e)
             false
         }
+    }
+
+    private fun selectEntireField(node: AccessibilityNodeInfo, textLength: Int): Boolean {
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SELECT_ALL)) {
+            return true
+        }
+        return setSelection(node, 0, textLength)
+    }
+
+    private fun setSelection(
+        node: AccessibilityNodeInfo,
+        selectionStart: Int,
+        selectionEnd: Int
+    ): Boolean {
+        if (performSelection(node, selectionStart, selectionEnd)) {
+            return true
+        }
+
+        if (node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+            node.refresh()
+            if (performSelection(node, selectionStart, selectionEnd)) {
+                return true
+            }
+        }
+
+        return extendSelection(node, selectionStart, selectionEnd)
+    }
+
+    private fun performSelection(
+        node: AccessibilityNodeInfo,
+        selectionStart: Int,
+        selectionEnd: Int
+    ): Boolean {
+        val selectionArgs = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, selectionStart)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selectionEnd)
+        }
+        return node.performAction(
+            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+            selectionArgs
+        )
+    }
+
+    private fun extendSelection(
+        node: AccessibilityNodeInfo,
+        selectionStart: Int,
+        selectionEnd: Int
+    ): Boolean {
+        // Move cursor to start first
+        val cursorArgs = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, selectionStart)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selectionStart)
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, cursorArgs)
+
+        val extendArgs = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, selectionStart)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selectionEnd)
+            putBoolean(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN,
+                true
+            )
+        }
+
+        return node.performAction(
+            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+            extendArgs
+        )
+    }
+
+    // Mark clipboard text as sensitive to avoid Android's preview bubble showing user content.
+    private fun createClipboardClip(text: CharSequence): ClipData {
+        val clip = ClipData.newPlainText("correction", text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val extras = clip.description.extras ?: PersistableBundle()
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            clip.description.setExtras(extras)
+        }
+        return clip
     }
 }
