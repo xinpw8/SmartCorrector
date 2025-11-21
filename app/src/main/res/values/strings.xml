@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart Corrector</string>
+    <string name="accessibility_service_description">Intelligently corrects text across all apps using AI. This service monitors text you type and suggests corrections when multiple words together don\'t make sense.</string>
+    <string name="service_enabled">Smart Corrector is enabled</string>
+    <string name="service_disabled">Smart Corrector is disabled</string>
+    <string name="enable_service">Enable Service</string>
+    <string name="api_key_hint">Enter your API key</string>
+    <string name="api_key_label">API Key</string>
+    <string name="api_provider_label">API Provider</string>
+    <string name="correction_threshold_label">Word Count Threshold</string>
+    <string name="correction_threshold_description">Number of words to collect before checking (2-10)</string>
+    <string name="settings_saved">Settings saved</string>
+</resources>
